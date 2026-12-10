@@ -12,7 +12,7 @@ A feature-filled Discord relay for Minetest, supporting:
 
 Easy! `discordmt` works by running a Python program which converses with a serverside mod using HTTP requests.
 
-Python 3.8+, `aiohttp` 3.7.4+ and `discord.py` 2.0.0+ are required.
+Python 3.8+, `aiohttp` 3.7.4+ and `discord.py` 2.0.0+ are required (`pip install -r requirements.txt` installs the versions used in the container image). Alternatively, run the relay as a [Docker container](#relay-as-a-docker-container).
 
 ### Basic setup
 
@@ -46,7 +46,7 @@ discord.text_color = #a7a7a7
 
 5. Run the relay and, when you're ready, the Minetest server. The relay may be left up even when the server goes down, or may run continuously between several server restarts, for maximum convenience.
 
-The relay reads `relay.conf` from the current directory. To use another file, pass its path: `python3 server.py /path/to/relay.conf`.
+The relay reads `relay.conf` from the current directory. To use another file, pass its path: `python3 server.py /path/to/relay.conf`. Every setting can also be given as an [environment variable](#environment-variables), which takes precedence over `relay.conf`.
 
 ### Relay on another machine / mod in Docker
 
@@ -70,6 +70,74 @@ secret = some-long-random-string
 `secret` must have the same value as `discord.relay_secret`; a long random string works well (e.g. `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`). `host` may also be a comma-separated list of addresses, e.g. `host = 127.0.0.1, 172.17.0.1` to listen on localhost and the Docker bridge only. The relay prints a warning at startup if it listens on a non-local address without a secret.
 
 Use your firewall to open the relay's port only to the addresses that need it (e.g. the Luanti server or the Docker network). The connection is plain HTTP, so the secret and all messages are sent unencrypted; only use this across networks you trust, or tunnel it (VPN, SSH).
+
+### Relay as a Docker container
+
+The relay is available as a container image (amd64 and arm64):
+
+```
+ghcr.io/walkersluantiserver/discordmt-relay
+```
+
+| Tag | Meaning |
+|---|---|
+| `latest` | Current state of `master` |
+| `sha-<commit>` | Relay for exactly this commit of the repository (full 40-character hash, or the first 7 characters). Every commit on `master` has such a tag; use the commit of the mod you have installed, so mod and relay always match. |
+| `<version>` | For release tags `v<version>`, e.g. `1.2.0` |
+
+#### Environment variables
+
+The image is configured with environment variables; no `relay.conf` is needed. (A `relay.conf` can still be mounted and passed as argument; environment variables take precedence.)
+
+| Variable | `relay.conf` | Default |
+|---|---|---|
+| `DISCORD_TOKEN` | `[BOT] token` | – (required) |
+| `DISCORD_COMMAND_PREFIX` | `[BOT] command_prefix` | `!` |
+| `DISCORD_CHANNEL_ID` | `[RELAY] channel_id` | – (required) |
+| `RELAY_HOST` | `[RELAY] host` | `localhost` (in the image: `0.0.0.0`) |
+| `RELAY_PORT` | `[RELAY] port` | `8080` |
+| `RELAY_SECRET` | `[RELAY] secret` | empty (no secret) |
+| `RELAY_ALLOW_LOGINS` | `[RELAY] allow_logins` | `true` |
+| `RELAY_CLEAN_INVITES` | `[RELAY] clean_invites` | `true` |
+| `RELAY_USE_NICKNAMES` | `[RELAY] use_nicknames` | `true` |
+| `RELAY_SEND_EVERY_3S` | `[RELAY] send_every_3s` | `false` |
+
+If a required value is missing, the relay exits with an error message.
+
+#### Health check
+
+`GET /healthz` returns `200` while the relay is running and connected to Discord, otherwise `503`. It needs no secret and returns no data. The image uses it as its Docker `HEALTHCHECK`.
+
+#### Example: Luanti and relay with Docker Compose
+
+Both containers run in the same Docker network, so the mod reaches the relay by its service name:
+
+```yaml
+services:
+  luanti:
+    image: your-luanti-image   # with discordmt installed
+    ports:
+      - "30000:30000/udp"
+    # ...
+
+  discord-relay:
+    image: ghcr.io/walkersluantiserver/discordmt-relay:latest
+    restart: unless-stopped
+    environment:
+      DISCORD_TOKEN: ${DISCORD_TOKEN}
+      DISCORD_CHANNEL_ID: "576585506658189332"
+      # RELAY_SECRET: ${RELAY_SECRET}   # optional, must match discord.relay_secret
+```
+
+`minetest.conf` of the Luanti container:
+```
+secure.http_mods = discordmt
+discord.host = discord-relay
+discord.port = 8080
+# discord.relay_secret = ...   (only if RELAY_SECRET is set)
+```
+
+Don't publish the relay's port (no `ports:` for `discord-relay`): only containers in the same Docker network can reach it, which is enough for the mod. For the same reason the secret is optional here, and the relay does not warn about listening on `0.0.0.0` inside the container. `docker stop` shuts the relay down cleanly (it logs the bot out).
 
 ## Frequently Asked Questions
 
