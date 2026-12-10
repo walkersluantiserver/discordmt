@@ -11,10 +11,16 @@ import time
 import configparser
 import re
 import traceback
+import hmac
 
 config = configparser.ConfigParser()
 
-config.read('relay.conf')
+if len(sys.argv) > 1:
+    config_path = sys.argv[1]
+    if not config.read(config_path):
+        sys.exit(f'Could not read config file: {config_path}')
+else:
+    config.read('relay.conf')
 
 
 class Queue:
@@ -57,6 +63,9 @@ bot = commands.Bot(
 channel_id = int(config['RELAY']['channel_id'])
 
 port = int(config['RELAY']['port'])
+hosts = [h.strip() for h in config['RELAY'].get('host', 'localhost').split(',')
+         if h.strip()] or ['localhost']
+secret = config['RELAY'].get('secret', '')
 token = config['BOT']['token']
 logins_allowed = config['RELAY'].getboolean('allow_logins')
 do_clean_invites = config['RELAY'].getboolean('clean_invites')
@@ -120,7 +129,18 @@ async def handle(request):
     return web.Response(text=response)
 
 
-app = web.Application()
+@web.middleware
+async def check_secret(request, handler):
+    sent = request.headers.get('X-Relay-Secret', '')
+    if not hmac.compare_digest(sent.encode('utf-8', 'surrogateescape'),
+                               secret.encode('utf-8')):
+        print(f'Rejected request from {request.remote}: '
+              f'missing or wrong X-Relay-Secret header')
+        raise web.HTTPForbidden()
+    return await handler(request)
+
+
+app = web.Application(middlewares=[check_secret] if secret else [])
 app.add_routes([web.get('/', handle),
                 web.post('/', handle)])
 
@@ -242,6 +262,12 @@ app.on_startup.append(on_startup)
 if __name__ == '__main__':
     try:
         print('='*37+'\nStarting relay. Press Ctrl-C to exit.\n'+'='*37)
-        web.run_app(app, host='localhost', port=port)
+        if not secret and any(h not in ('localhost', '127.0.0.1', '::1')
+                              for h in hosts):
+            print('WARNING: The relay is reachable from outside without a '
+                  f'secret (host = {", ".join(hosts)}). '
+                  'Set "secret" in [RELAY].')
+        web.run_app(app, host=hosts[0] if len(hosts) == 1 else hosts,
+                    port=port)
     except KeyboardInterrupt:
         pass
