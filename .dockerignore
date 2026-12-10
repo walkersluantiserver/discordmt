@@ -1,0 +1,4 @@
+# Only the relay goes into the image
+*
+!server.py
+!requirements.txt

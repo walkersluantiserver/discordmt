@@ -1,2 +1,10 @@
 discord.port (Port to run the relay on.) int 8080
 discord.text_color (Custom color for relayed messages.) string #ffffff
+
+# Hostname or IP address of the relay (server.py). Change this if the relay
+# runs on another machine or the mod runs in a container.
+discord.host (Relay host) string localhost
+
+# Shared secret sent to the relay as "X-Relay-Secret" header with every request.
+# Must match "secret" in relay.conf. Leave empty if the relay has no secret.
+discord.relay_secret (Relay secret) string

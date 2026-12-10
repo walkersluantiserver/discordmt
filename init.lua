@@ -2,7 +2,35 @@ local http = minetest.request_http_api()
 local settings = minetest.settings
 
 local port = settings:get('discord.port') or 8080
+local host = settings:get('discord.host') or ''
+if host == '' then
+    host = 'localhost'
+end
+local relay_secret = settings:get('discord.relay_secret') or ''
 local timeout = 10
+
+-- IPv6 literals need brackets in URLs
+local relay_url
+if host:find(':', 1, true) and host:sub(1, 1) ~= '[' then
+    relay_url = '['..host..']:'..tostring(port)
+else
+    relay_url = host..':'..tostring(port)
+end
+
+local extra_headers = {}
+if relay_secret ~= '' then
+    extra_headers = {'X-Relay-Secret: '..relay_secret}
+end
+
+-- All requests to the relay go through this function
+local function relay_fetch(data, callback)
+    http.fetch({
+        url = relay_url,
+        timeout = timeout,
+        extra_headers = extra_headers,
+        post_data = minetest.write_json(data)
+    }, callback)
+end
 
 discord = {}
 
@@ -93,11 +121,7 @@ function discord.handle_response(response)
                 username = v.username,
                 success = result
             }
-            http.fetch({
-                url = 'localhost:'..tostring(port),
-                timeout = timeout,
-                post_data = minetest.write_json(request)
-            }, discord.handle_response)
+            relay_fetch(request, discord.handle_response)
         end
     end
 end
@@ -110,11 +134,7 @@ function discord.send(message, id)
     if id then
         data['context'] = id
     end
-    http.fetch({
-        url = 'localhost:'..tostring(port),
-        timeout = timeout,
-        post_data = minetest.write_json(data)
-    }, function(_) end)
+    relay_fetch(data, function(_) end)
 end
 
 function minetest.chat_send_all(message)
@@ -133,12 +153,8 @@ minetest.register_globalstep(function(dtime)
     if dtime then
         timer = timer + dtime
         if timer > 0.2 then
-            http.fetch({
-                url = 'localhost:'..tostring(port),
-                timeout = timeout,
-                post_data = minetest.write_json({
-                    type = 'DISCORD-REQUEST-DATA'
-                })
+            relay_fetch({
+                type = 'DISCORD-REQUEST-DATA'
             }, discord.handle_response)
             timer = 0
         end
@@ -156,5 +172,8 @@ if irc_enabled then
         discord.send(msg)
     end
 end
+
+minetest.log('action', '[discordmt] Using relay at '..relay_url..
+    (relay_secret ~= '' and ' (with X-Relay-Secret header)' or ''))
 
 discord.send('*** Server started!')

@@ -1,0 +1,136 @@
+# Builds the relay container image and pushes it to
+# ghcr.io/walkersluantiserver/discordmt-relay.
+#
+# Every commit on master gets the tags sha-<full hash> and sha-<7 chars>.
+# The image is only rebuilt when the relay changed (RELAY_PATHS); otherwise the
+# image of the last commit that changed the relay is tagged again for the new
+# commit (same digest, no rebuild).
+name: Relay image
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+    paths:
+      - server.py
+      - requirements.txt
+      - Dockerfile
+      - .dockerignore
+      - .github/workflows/relay-image.yml
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Rebuild even if an image for the current relay code exists
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: relay-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/walkersluantiserver/discordmt-relay
+  # Files that go into the image or define how it is built
+  RELAY_PATHS: server.py requirements.txt Dockerfile .dockerignore .github/workflows/relay-image.yml
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Full history to find the last commit that changed the relay
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=long
+            type=sha
+            type=semver,pattern={{version}}
+          labels: |
+            org.opencontainers.image.title=discordmt-relay
+            org.opencontainers.image.description=Discord relay (server.py) for the Luanti mod discordmt
+            org.opencontainers.image.licenses=MIT
+          annotations: |
+            org.opencontainers.image.title=discordmt-relay
+            org.opencontainers.image.description=Discord relay (server.py) for the Luanti mod discordmt
+            org.opencontainers.image.licenses=MIT
+
+      - name: Find image of the current relay code
+        id: source
+        if: github.event_name != 'pull_request'
+        env:
+          REBUILD: ${{ inputs.rebuild }}
+          CURRENT: ${{ github.sha }}
+        run: |
+          # RELAY_PATHS is split into separate paths on purpose
+          # shellcheck disable=SC2086
+          relay_commit=$(git log -1 --first-parent --format=%H HEAD -- $RELAY_PATHS)
+          echo "Last commit that changed the relay: ${relay_commit:-none}"
+          echo "commit=$relay_commit" >> "$GITHUB_OUTPUT"
+          # Make sure the relay commit gets its own sha tag, so that later
+          # commits can be tagged from it
+          if [ -n "$relay_commit" ] && [ "$relay_commit" != "$CURRENT" ]; then
+            echo "extra_tag=$IMAGE:sha-$relay_commit" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$REBUILD" != true ] && [ -n "$relay_commit" ] &&
+             docker buildx imagetools inspect "$IMAGE:sha-$relay_commit" > /dev/null 2>&1; then
+            echo "Image $IMAGE:sha-$relay_commit exists, tagging it again."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "No image for this relay code yet, building."
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-qemu-action@v4
+        if: github.event_name == 'pull_request' || steps.source.outputs.build == 'true'
+
+      - name: Build (pull requests) or build and push
+        if: github.event_name == 'pull_request' || steps.source.outputs.build == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ${{ steps.meta.outputs.tags }}
+            ${{ steps.source.outputs.extra_tag }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Tag existing image for this commit
+        if: steps.source.outputs.build == 'false'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          SOURCE: ${{ env.IMAGE }}:sha-${{ steps.source.outputs.commit }}
+        run: |
+          args=()
+          while IFS= read -r tag; do
+            if [ -n "$tag" ]; then args+=(--tag "$tag"); fi
+          done <<< "$TAGS"
+          docker buildx imagetools create "${args[@]}" "$SOURCE"
